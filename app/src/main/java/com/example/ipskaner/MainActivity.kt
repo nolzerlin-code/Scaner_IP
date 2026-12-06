@@ -15,6 +15,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -51,7 +52,7 @@ class Db(context: Context) {
     fun last(limit: Int): List<IpRow> {
         val out = mutableListOf<IpRow>()
         db.rawQuery("SELECT ogrnip, inn, name, reg_date FROM ips ORDER BY ogrnip DESC LIMIT ?",
-            arrayOf("\$limit")).use { c ->
+            arrayOf(limit.toString())).use { c ->
             while (c.moveToNext()) out.add(IpRow(c.getString(0), c.getString(1), c.getString(2), c.getString(3)))
         }
         return out
@@ -87,7 +88,7 @@ class MainActivity : ComponentActivity() {
 
         fun field(label: String, initial: String) = mutableStateOf(initial)
 
-        val y1 = field("Год с", "2022");   val y2 = field("по", "2026")
+        val y1 = field("Год с", "2022"); val y2 = field("по", "2026")
         val reg = field("Регион", "76")
         val s2 = field("№ до", "500000")
         val miss = field("Стоп после пустых", "300")
@@ -113,19 +114,21 @@ class MainActivity : ComponentActivity() {
                 repeat(3) { attempt ->
                     try {
                         val form = FormBody.Builder().add("query", ogrnip).build()
-                        val r1 = client.newCall(Request.Builder().url("\$BASE/").post(form)
-                            .header("Referer", "\$BASE/index.html")
+                        val r1 = client.newCall(Request.Builder().url("$BASE/").post(form)
+                            .header("Referer", "$BASE/index.html")
                             .header("User-Agent", UA).build()).execute()
-                        val json = JSONObject(r1.body!!.string())
+                        val json = JSONObject(r1.body?.string().orEmpty())
                         if (json.optBoolean("captchaRequired")) {
                             status.value = "Капча от ФНС, пауза 60 с"
-                            Thread.sleep(60_000); return@repeat
+                            Thread.sleep(60_000)
+                            return@repeat
                         }
-                        val token = json.getString("t")
+                        val token = json.optString("t")
+                        if (token.isEmpty()) return null
                         val r2 = client.newCall(Request.Builder()
                             .url("$BASE/search-result/$token")
                             .header("User-Agent", UA).build()).execute()
-                        val rows = JSONObject(r2.body!!.string()).optJSONArray("rows")
+                        val rows = JSONObject(r2.body?.string().orEmpty()).optJSONArray("rows")
                         for (i in 0 until (rows?.length() ?: 0)) {
                             val row = rows!!.getJSONObject(i)
                             if (row.optString("o") == ogrnip)
@@ -137,25 +140,32 @@ class MainActivity : ComponentActivity() {
                         Thread.sleep(5000L + attempt * 5000L)
                     }
                 }
-                status.value = "Ошибка сети, пропуск \$ogrnip"
+                status.value = "Ошибка сети, пропуск $ogrnip"
                 return null
             }
 
-            scanJob = kotlinx.coroutines.launch(Dispatchers.IO) {
-                var scanned = 0; var found = 0
+            scanJob = launch(Dispatchers.IO) {
+                var scanned = 0
+                var found = 0
                 var misses: Int
                 for (year in yearFrom..yearTo) {
                     var seq = if (resumeOk && savedYear == year) savedSeq + 1 else 1
                     misses = 0
                     while (seq <= seqTo) {
-                        if (!running.get()) { status.value = "Остановлено вручную"; return@launch }
+                        if (!running.get()) {
+                            status.value = "Остановлено вручную"
+                            return@launch
+                        }
                         val ogrnip = makeOgrnip(year, seq, region)
                         val res = query(ogrnip)
                         if (res != null) {
                             db.insert(res)
-                            found++; misses = 0
+                            found++
+                            misses = 0
                             results.value = db.last(100)
-                        } else if (!status.value.startsWith("Ошибка сети")) misses++
+                        } else if (!status.value.startsWith("Ошибка сети")) {
+                            misses++
+                        }
                         scanned++
                         savePos(year, seq)
                         status.value = "Скан: $scanned запр., найдено $found | год $year, № $seq"
@@ -178,28 +188,39 @@ class MainActivity : ComponentActivity() {
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp)) {
                     Text("Сканер ИП — Запорожская область", fontSize = 20.sp)
                     Spacer(Modifier.height(12.dp))
-                    Row { OutlinedTextField(y1.value, { y1.value = it }, Modifier.weight(1f), label = { Text("Год с") })
-                          Spacer(Modifier.width(8.dp))
-                          OutlinedTextField(y2.value, { y2.value = it }, Modifier.weight(1f), label = { Text("по") }) }
+                    Row {
+                        OutlinedTextField(y1.value, { y1.value = it }, Modifier.weight(1f), label = { Text("Год с") })
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedTextField(y2.value, { y2.value = it }, Modifier.weight(1f), label = { Text("по") })
+                    }
                     Spacer(Modifier.height(8.dp))
-                    Row { OutlinedTextField(reg.value, { reg.value = it }, Modifier.weight(1f), label = { Text("Регион") })
-                          Spacer(Modifier.width(8.dp))
-                          OutlinedTextField(s2.value, { s2.value = it }, Modifier.weight(2f), label = { Text("№ до") }) }
+                    Row {
+                        OutlinedTextField(reg.value, { reg.value = it }, Modifier.weight(1f), label = { Text("Регион") })
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedTextField(s2.value, { s2.value = it }, Modifier.weight(2f), label = { Text("№ до") })
+                    }
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(miss.value, { miss.value = it }, Modifier.fillMaxWidth(), label = { Text("Стоп после пустых подряд") })
                     Spacer(Modifier.height(8.dp))
-                    Row { OutlinedTextField(d1.value, { d1.value = it }, Modifier.weight(1f), label = { Text("Пауза от, с") })
-                          Spacer(Modifier.width(8.dp))
-                          OutlinedTextField(d2.value, { d2.value = it }, Modifier.weight(1f), label = { Text("до") }) }
+                    Row {
+                        OutlinedTextField(d1.value, { d1.value = it }, Modifier.weight(1f), label = { Text("Пауза от, с") })
+                        Spacer(Modifier.width(8.dp))
+                        OutlinedTextField(d2.value, { d2.value = it }, Modifier.weight(1f), label = { Text("до") })
+                    }
                     Spacer(Modifier.height(12.dp))
                     Row {
                         Button(onClick = {
-                            if (running.get()) { status.value = "Скан уже идёт"; return@Button }
+                            if (running.get()) {
+                                status.value = "Скан уже идёт"
+                                return@Button
+                            }
                             try {
                                 startScan(y1.value.toInt(), y2.value.toInt(), reg.value.trim(),
                                     s2.value.toInt(), miss.value.toInt(),
                                     d1.value.toDouble(), d2.value.toDouble())
-                            } catch (e: Exception) { status.value = "Проверьте параметры" }
+                            } catch (e: Exception) {
+                                status.value = "Проверьте параметры"
+                            }
                         }) { Text("Запустить") }
                         Spacer(Modifier.width(8.dp))
                         OutlinedButton(onClick = { running.set(false) }) { Text("Остановить") }
@@ -220,7 +241,7 @@ class MainActivity : ComponentActivity() {
                     Spacer(Modifier.height(12.dp))
                     Text(status.value, fontSize = 14.sp)
                     Spacer(Modifier.height(12.dp))
-                    Text("Последние находки:", fontSize = 15.sp, fontWeight=androidx.compose.ui.text.font.FontWeight.Bold)
+                    Text("Последние находки:", fontSize = 15.sp, fontWeight = FontWeight.Bold)
                     LazyColumn(Modifier.height(360.dp)) {
                         item {
                             Row(Modifier.fillMaxWidth()) {
